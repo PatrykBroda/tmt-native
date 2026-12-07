@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self' blob:; img-src 'self' data:;" />
-  <title>TMT Native</title>
+  <title>TMTCams</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
 
   <!-- Frameless drag region -->
   <div class="titlebar">
-    TMT NATIVE
+    TMTCams
     <button id="broadcast-btn" class="titlebar-view-btn titlebar-sc-btn"  title="Open your Stripchat page (click again to close)">Stripchat</button>
     <button id="cb-btn"        class="titlebar-view-btn titlebar-cb-btn"  title="Open your Chaturbate page (click again to close)">Chaturbate</button>
     <button class="close-btn" id="close-btn" title="Close"></button>
@@ -40,7 +40,7 @@
   <div class="screen active" id="login-screen">
 
     <div class="brand">
-      <img src="../assets/tmt-logo.svg" alt="TMT" class="brand-logo-img" />
+      <img src="../assets/tmt-logo.svg" alt="TMTCams" class="brand-logo-img" />
       <p class="brand-sub">Streaming Studio</p>
     </div>
 
@@ -59,6 +59,8 @@
       <button type="submit" class="btn btn-primary" id="login-btn">Sign in</button>
       <button type="button" class="btn-link" id="login-create-btn">New here? Create an account</button>
       <p class="login-help">Forgot your password? Ask your TMT manager to reset it.</p>
+      <p class="login-help">Something not working? <a href="#" id="login-send-logs">Send logs to support</a></p>
+      <p class="login-help send-logs-note hidden" id="login-send-logs-note"></p>
     </form>
 
   </div>
@@ -70,7 +72,7 @@
 
     <!-- Header -->
     <div class="dash-header">
-      <span class="dash-brand">TMT</span>
+      <span class="dash-brand">TMTCams</span>
       <div class="dash-header-right">
         <div class="obs-badge">
           <div class="obs-dot" id="obs-dot"></div>
@@ -288,7 +290,9 @@
     <div class="settings-footer">
       <span id="settings-version" class="settings-ver-text">—</span>
       <button class="btn btn-ghost" id="check-updates-btn">Check for updates</button>
+      <button class="btn btn-ghost" id="send-logs-btn" title="Sends the app's logs to your manager so they can see what went wrong. Your stream keys and passwords are never included.">Send logs to support</button>
     </div>
+    <p class="send-logs-note hidden" id="send-logs-note"></p>
 
   </div>
 
@@ -297,7 +301,7 @@
   ══════════════════════════════════════════════════════ -->
   <div class="screen" id="admin-screen">
     <div class="dash-header">
-      <span class="dash-brand">TMT ADMIN</span>
+      <span class="dash-brand">TMTCams ADMIN</span>
       <div class="dash-header-right">
         <span id="admin-updated" class="admin-updated">—</span>
         <button class="btn btn-ghost" id="admin-new-btn">+ New account</button>

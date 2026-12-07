@@ -45,9 +45,9 @@ html, body {
   justify-content: center;
   background: linear-gradient(180deg, #0e1122 0%, var(--bg) 100%);
   border-bottom: 1px solid var(--border);
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.5em;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;   /* "TMTCams" must read as one word */
   color: var(--cyan);
   text-shadow:
     0 0 8px rgba(125,211,252,0.9),
@@ -254,9 +254,9 @@ input::placeholder { color: var(--border-hi); }
 }
 
 .dash-brand {
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.46em;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.06em;   /* "TMTCams" must read as one word */
   color: var(--cyan);
   text-shadow: 0 0 8px rgba(125,211,252,0.75), 0 0 22px rgba(125,211,252,0.28);
 }
@@ -839,7 +839,8 @@ input::placeholder { color: var(--border-hi); }
 #settings-screen {
   padding: 0;
   overflow-y: auto;
-  display: flex;
+  /* no display here: an ID rule beat .screen{display:none}, so Settings was always laid out
+     under the other screens and a Tab key press could scroll the whole app up to it. */
   flex-direction: column;
   height: calc(100vh - 30px);
 }
@@ -1780,3 +1781,12 @@ input::placeholder { color: var(--border-hi); }
 .extras::-webkit-scrollbar, .toy-body::-webkit-scrollbar, .settings-body::-webkit-scrollbar { width: 8px; height: 8px; }
 .extras::-webkit-scrollbar-thumb { background: var(--border-mid); border-radius: 4px; }
 .extras::-webkit-scrollbar-track { background: transparent; }
+
+/* ── Send logs / reconnecting ─────────────────────────────────────────────── */
+.settings-footer { flex-wrap: wrap; row-gap: 8px; }
+.send-logs-note { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+.send-logs-note.ok { color: #4ade80; }
+.send-logs-note.hidden { display: none; }
+.login-help a { color: inherit; text-decoration: underline; cursor: pointer; }
+#go-live-btn.reconnecting { background: #b45309; border-color: #b45309; color: #fff; animation: tmt-reconnect 1.4s ease-in-out infinite; }
+@keyframes tmt-reconnect { 0%, 100% { opacity: 1; } 50% { opacity: .65; } }

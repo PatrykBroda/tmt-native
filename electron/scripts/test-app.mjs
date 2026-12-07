@@ -1,5 +1,5 @@
 /**
- * Smoke test for TMT Native Electron app.
+ * Smoke test for the TMTCams Electron app.
  * Launches via dev electron binary, drives UI with Playwright, screenshots everything.
  */
 import { _electron as electron } from 'playwright-core';
@@ -28,7 +28,7 @@ async function shot(page, name) {
 }
 
 async function run() {
-  console.log('\n━━━  TMT Native — smoke test  ━━━\n');
+  console.log('\n━━━  TMTCams — smoke test  ━━━\n');
 
   // ── Launch ─────────────────────────────────────────────────────────────────
   console.log('Launching app…');
@@ -101,7 +101,7 @@ async function testLoginScreen(page) {
 
   // Titlebar
   const titlebar = await page.evaluate(() => document.querySelector('.titlebar')?.textContent?.trim());
-  titlebar?.includes('TMT') ? ok(`Titlebar: "${titlebar}"`) : err(`Titlebar missing or wrong: "${titlebar}"`);
+  titlebar?.split(/\s+/)[0] === 'TMTCams' ? ok(`Titlebar: "${titlebar}"`) : err(`Titlebar missing or wrong: "${titlebar}"`);
 
   // Logo image
   const logo = await page.evaluate(() => !!document.querySelector('.brand-logo-img'));
@@ -118,6 +118,14 @@ async function testLoginScreen(page) {
   // Close button
   const hasClose = await page.evaluate(() => !!document.getElementById('close-btn'));
   hasClose ? ok('Close button present') : err('Close button missing');
+
+  // Only the active screen may be laid out (Settings used to sit under every screen and
+  // keyboard Tab could scroll the whole app to it, with no way back).
+  const hiddenOk = await page.evaluate(() => [...document.querySelectorAll('.screen:not(.active)')].every(s => getComputedStyle(s).display === 'none'));
+  hiddenOk ? ok('Inactive screens are not rendered') : err('An inactive screen is still rendered under the login screen');
+  for (let i = 0; i < 25; i++) await page.keyboard.press('Tab');
+  const scrolled = await page.evaluate(() => (document.scrollingElement?.scrollTop || 0) + document.body.scrollTop);
+  scrolled === 0 ? ok('Tabbing through the login screen never scrolls the app away') : err('Tab key scrolled the app by ' + scrolled + 'px');
 
   await shot(page, '02-login-screen');
 
@@ -149,7 +157,7 @@ async function testDashboard(page) {
   console.log('\n── Dashboard checks ──');
 
   const brand = await page.evaluate(() => document.querySelector('.dash-brand')?.textContent?.trim());
-  brand === 'TMT' ? ok(`Brand text: "${brand}"`) : err(`Brand wrong: "${brand}"`);
+  brand === 'TMTCams' ? ok(`Brand text: "${brand}"`) : err(`Brand wrong: "${brand}"`);
 
   const obsLabel  = await page.evaluate(() => document.getElementById('obs-label')?.textContent?.trim());
   const obsStatus = await page.evaluate(() => {

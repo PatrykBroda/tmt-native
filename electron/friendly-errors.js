@@ -5,7 +5,7 @@ function friendlyStreamError(err) {
   const raw = String((err && err.message) || err || '').trim();
   const code = err && err.code;
   if (/not connected|socket not identified|connection closed|websocket.*(closed|not open)|ECONNREFUSED/i.test(raw) && !/internet/i.test(raw))
-    return 'The streaming engine (OBS) is not ready yet. Wait a few seconds and press Go Live again — if it keeps happening, close and reopen TMT Native.';
+    return 'The streaming engine (OBS) is not ready yet. Wait a few seconds and press Go Live again — if it keeps happening, close and reopen TMTCams.';
   if (/already active|already streaming|code 500.*active/i.test(raw))
     return 'You are already live. Press Go Offline first if you want to restart.';
   if (/not active|not streaming/i.test(raw))

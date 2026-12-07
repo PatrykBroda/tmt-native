@@ -11,14 +11,14 @@ function createStreamGuard({ start, notify, log = () => {}, maxAttempts = 6, bas
   function schedule(reason) {
     if (!wantLive || timer) return;
     if (attempts >= maxAttempts) {
-      notify('Your stream could not reconnect. Please press Go Live again.');
+      notify('Your stream could not reconnect. Check your internet, then press GO LIVE again.', { reconnecting: false });
       log('gave up resuming stream', { reason });
       wantLive = false;
       return;
     }
     const delay = Math.min(baseDelayMs * 2 ** attempts, 30000);
     attempts++;
-    notify(`Connection lost — reconnecting your stream (try ${attempts} of ${maxAttempts})…`);
+    notify(`Connection lost — reconnecting your stream (try ${attempts} of ${maxAttempts})…`, { reconnecting: true });
     timer = setTimer(async () => {
       timer = null;
       if (!wantLive) return;

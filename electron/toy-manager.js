@@ -98,7 +98,7 @@ class IntifaceBackend extends EventEmitter {
       let ws;
       try { ws = new WS(this.url, { handshakeTimeout: 5000 }); } catch (e) { return done(e); }
       this.ws = ws;
-      ws.on('open', () => this._send({ RequestServerInfo: { ClientName: 'TMT Native', MessageVersion: 3 } }));
+      ws.on('open', () => this._send({ RequestServerInfo: { ClientName: 'TMTCams', MessageVersion: 3 } }));
       ws.on('message', raw => {
         let msgs; try { msgs = JSON.parse(raw.toString()); } catch { return; }
         for (const m of (Array.isArray(msgs) ? msgs : [msgs])) this._onMsg(m, done);
@@ -198,7 +198,7 @@ class LovenseBackend extends EventEmitter {
       const data = JSON.stringify(body);
       const req = mod.request({
         host, port, path: '/command', method: 'POST', timeout: 4000,
-        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data), 'X-platform': 'TMT Native' },
+        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data), 'X-platform': 'TMTCams' },
       }, res => {
         let buf = ''; res.on('data', c => buf += c);
         res.on('end', () => { try { resolve(JSON.parse(buf)); } catch { reject(new Error('Lovense: bad response')); } });

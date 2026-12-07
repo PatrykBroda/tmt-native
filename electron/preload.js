@@ -35,6 +35,8 @@ contextBridge.exposeInMainWorld('api', {
   toggleDestination:   (id)         => ipcRenderer.invoke('desktop:toggle-destination',    { id }),
   openExternal:        (url)        => ipcRenderer.invoke('desktop:open-external',          { url }),
   checkForUpdates:     ()           => ipcRenderer.invoke('desktop:check-for-updates'),
+  sendLogs:            (opts)       => ipcRenderer.invoke('desktop:send-logs', opts || {}),
+  openLogsFolder:      ()           => ipcRenderer.invoke('desktop:open-logs-folder'),
   getAppVersion:       ()           => ipcRenderer.invoke('desktop:get-app-version'),
   scLoginStatus:       ()           => ipcRenderer.invoke('desktop:sc-login-status'),
 

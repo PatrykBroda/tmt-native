@@ -13,7 +13,18 @@ function makeInjection(selectors, platformId) {
   var PLATFORM = ${JSON.stringify(platformId)};
 
   // Tracks message IDs already emitted so we never duplicate.
+  // Bounded (a busy room over a long show must not grow this forever), and nodes
+  // without an id are remembered by element so they are not re-sent every poll.
   var seen = new Set();
+  var seenEls = new WeakSet();
+  var MAX_SEEN = 3000;
+  function remember(id) {
+    seen.add(id);
+    if (seen.size > MAX_SEEN) {
+      var it = seen.values();
+      for (var n = seen.size - MAX_SEEN; n > 0; n--) seen.delete(it.next().value);
+    }
+  }
 
   function emit(id, username, text) {
     if (!text || !text.trim()) return;
@@ -24,12 +35,14 @@ function makeInjection(selectors, platformId) {
       text:      text.trim(),
       timestamp: Date.now(),
     }));
-    if (id) seen.add(id);
+    if (id) remember(id);
   }
 
   function processMessage(el) {
     var id = el.getAttribute('data-message-id') || null;
     if (id && seen.has(id)) return;  // already emitted
+    if (seenEls.has(el)) return;     // same node as last poll (no id on this layout)
+    seenEls.add(el);
 
     var userEl   = CFG.username ? el.querySelector(CFG.username) : null;
     var textEl   = CFG.text     ? el.querySelector(CFG.text)     : null;
@@ -83,7 +96,9 @@ class ChatManager {
   // ── Local WebSocket server (OBS overlay connects here) ────────────────────
   _startWsServer(port) {
     try {
-      this.wss = new WebSocketServer({ port });
+      // Loopback only: the overlay runs on this PC; nothing on the network should
+      // be able to read the model's chat.
+      this.wss = new WebSocketServer({ port, host: '127.0.0.1' });
     } catch (e) {
       this.onLog('WS server failed to start on port ' + port + ': ' + e.message);
       return;
@@ -95,7 +110,7 @@ class ChatManager {
       try { ws.send(JSON.stringify({ type: 'connected', platform: 'system', timestamp: Date.now() })); } catch {}
     });
     this.wss.on('error', e => this.onLog('WS server error: ' + e.message));
-    this.onLog('WS overlay server → ws://localhost:' + port);
+    this.onLog('WS overlay server → ws://127.0.0.1:' + port);
   }
 
   _broadcast(event) {

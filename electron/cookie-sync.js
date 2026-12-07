@@ -1,7 +1,10 @@
 'use strict';
 const { session } = require('electron');
 
-const BASE = 'https://admin.agencytmt.com/api/desktop';
+// Follows the app's API_BASE (main.js calls setBase) — it used to be hardcoded, so
+// a test/staging build still sent session cookies to the production server.
+let BASE = (process.env.API_BASE || 'https://admin.agencytmt.com') + '/api/desktop';
+function setBase(apiBase) { if (apiBase) BASE = String(apiBase).replace(/\/+$/, '') + '/api/desktop'; }
 
 async function apiCall(method, path, token, body) {
   const controller = new AbortController();
@@ -86,4 +89,4 @@ async function deleteAllCookies(token) {
   }
 }
 
-module.exports = { saveCookies, restoreCookies, deleteAllCookies };
+module.exports = { saveCookies, restoreCookies, deleteAllCookies, setBase };

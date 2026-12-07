@@ -12,7 +12,7 @@ const PLATFORM = process.argv.includes('--platform')
   ? process.argv[process.argv.indexOf('--platform') + 1]
   : (process.platform === 'darwin' ? 'macos' : 'windows');
 const EXT      = PLATFORM === 'macos' ? 'dmg' : 'exe';
-const FILE     = path.join(ROOT, 'dist', `TMT-Streaming-Setup-${VERSION}.${EXT}`);
+const FILE     = path.join(ROOT, 'dist', `TMTCams-Setup-${VERSION}.${EXT}`);
 const HOST     = 'admin.agencytmt.com';
 
 // ── helpers ────────────────────────────────────────────────────────────────────
@@ -100,7 +100,7 @@ function uploadMultipart(urlPath, cookie, fields, filePath) {
     process.exit(1);
   }
   const sizeMb = (fs.statSync(FILE).size / 1024 / 1024).toFixed(0);
-  console.log(`\n━━━  TMT Native — upload v${VERSION}  ━━━\n`);
+  console.log(`\n━━━  TMTCams — upload v${VERSION}  ━━━\n`);
   console.log(`  File:    ${path.basename(FILE)}  (${sizeMb} MB)`);
 
   // Step 1 — login
@@ -126,7 +126,7 @@ function uploadMultipart(urlPath, cookie, fields, filePath) {
   const uploadRes = await uploadMultipart('/api/app-builds', cookie, {
     platform: PLATFORM,
     version:  VERSION,
-    notes:    `Auto-published — TMT Native v${VERSION}`,
+    notes:    `Auto-published — TMTCams v${VERSION}`,
   }, FILE);
   console.log(''); // newline after progress
   if (uploadRes.status !== 201) {

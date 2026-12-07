@@ -8,10 +8,22 @@ const obsMan      = require('./obs-manager');
 const ChatManager = require('./chat-manager');
 const chatConfig  = require('./chat-config');
 const cookieSync  = require('./cookie-sync');
+const supportReport = require('./support-report');
 const logger      = require('./logger');
 const { ToyManager, parseTipText } = require('./toy-manager');
 const { createEventsPoller } = require('./events-poller');
 const { friendlyStreamError } = require('./friendly-errors');
+
+// ── Identity ──────────────────────────────────────────────────────────────────
+// The app is called "TMTCams" on screen, but its settings/login folder must stay
+// where every existing install already has it (%APPDATA%	mt-native), so an update
+// keeps the model logged in. Pin it explicitly so no future rename can move it.
+// (Must happen before requestSingleInstanceLock — the lock lives in userData.)
+const APP_TITLE = 'TMTCams';
+if (!app.commandLine.hasSwitch('user-data-dir')) {
+  try { app.setPath('userData', path.join(app.getPath('appData'), 'tmt-native')); } catch {}
+}
+try { app.setAppUserModelId('com.agencytmt.native'); } catch {}
 
 // ── Safety nets ───────────────────────────────────────────────────────────────
 // A second copy of the app would kill the first one's OBS (killStaleObs) and drop
@@ -341,23 +353,29 @@ async function migrateLocalToCloud(token, cloudDests, ext) {
 
 // ── One-time firewall rule setup ──────────────────────────────────────────────
 function ensureFirewallRule() {
-  if (process.platform !== 'win32') return;
+  // Only for the installed app: dev/test runs must not add firewall rules.
+  if (process.platform !== 'win32' || !app.isPackaged) return;
   try {
     const obsBin = obsMan.getObsBin(obsMan.getObsDir());
     if (!fs.existsSync(obsBin)) return;
-    const ruleName = 'TMT Native - Streaming Engine';
-    const existing = execSync(
-      `netsh advfirewall firewall show rule name="${ruleName}"`,
-      { stdio: 'pipe', timeout: 5000 }
-    ).toString();
-    if (existing.toLowerCase().includes('rule name')) return;
-    execSync(
-      `netsh advfirewall firewall add rule name="${ruleName}" dir=in action=allow program="${obsBin}" enable=yes`,
-      { stdio: 'ignore', timeout: 5000 }
-    );
-    console.log('[firewall] rule added for obs engine');
+    const { execFile } = require('child_process');
+    const show = name => new Promise(res => execFile('netsh',
+      ['advfirewall', 'firewall', 'show', 'rule', `name=${name}`, 'verbose'],
+      { timeout: 8000, windowsHide: true }, (_err, out) => res(String(out || ''))));
+    // netsh exits 1 when the rule is missing — that is the normal "not there yet"
+    // answer, not a failure (the old code treated it as one and never added the rule).
+    const hasFor = out => out.toLowerCase().includes(obsBin.toLowerCase());
+    (async () => {
+      const [cur, legacy] = await Promise.all([show(FIREWALL_RULE), show(LEGACY_FIREWALL_RULE)]);
+      if (hasFor(cur) || hasFor(legacy)) return;
+      execFile('netsh', ['advfirewall', 'firewall', 'add', 'rule', `name=${FIREWALL_RULE}`, 'dir=in', 'action=allow',
+        `program=${obsBin}`, 'enable=yes'], { timeout: 8000, windowsHide: true },
+        err => { if (err) logger.warn('Firewall rule not added', { error: err.message }); else logger.info('Firewall rule added'); });
+    })().catch(() => {});
   } catch {}
 }
+const FIREWALL_RULE        = 'TMTCams - Streaming Engine';
+const LEGACY_FIREWALL_RULE = 'TMT Native - Streaming Engine';
 
 // ── Chaturbate Events API polling ─────────────────────────────────────────────
 let eventsPoller          = null;
@@ -498,6 +516,8 @@ function stopViewerCountPolling() {
 let stripchatWs        = null;
 let stripchatPingTimer  = null;
 let stripchatRetryTimer = null;
+let stripchatStarting   = false;
+let stripchatGen        = 0;
 const scWsLog = [];  // ring buffer of last 80 raw WS frames for debug panel
 function scLog(msg) {
   scWsLog.push(`${new Date().toISOString().slice(11,23)}  ${msg}`);
@@ -507,8 +527,16 @@ function scLog(msg) {
 async function startStripchatChat() {
   const dest = streamDestinations.find(d => d.username && d.name.toLowerCase() === 'stripchat');
   if (!dest?.username) { scLog('startStripchatChat: no dest with username'); return; }
-  if (stripchatWs) { scLog('startStripchatChat: already connected'); return; }
+  if (stripchatWs || stripchatStarting) { scLog('startStripchatChat: already connected'); return; }
   if (stripchatRetryTimer) { clearTimeout(stripchatRetryTimer); stripchatRetryTimer = null; }
+  // Two callers racing through the awaits below used to open two sockets (every
+  // chat line shown twice); a stop() during them used to be ignored.
+  stripchatStarting = true;
+  const gen = ++stripchatGen;
+  try { await openStripchatSocket(dest, gen); } finally { stripchatStarting = false; }
+}
+
+async function openStripchatSocket(dest, gen) {
 
   scLog(`startStripchatChat: starting for ${dest.username}`);
 
@@ -551,9 +579,10 @@ async function startStripchatChat() {
     scLog(`modelId fetch error: ${e.message}`);
   }
 
+  if (gen !== stripchatGen || !storedToken) { scLog('startStripchatChat: cancelled before connect'); return; }
   try {
     const WS = require('ws');
-    stripchatWs = new WS('wss://chatws.stripchat.global/socket.io/?EIO=4&transport=websocket', {
+    const ws = stripchatWs = new WS('wss://chatws.stripchat.global/socket.io/?EIO=4&transport=websocket', {
       headers: {
         Origin:     'https://stripchat.com',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130 Safari/537.36',
@@ -561,11 +590,11 @@ async function startStripchatChat() {
       },
     });
 
-    stripchatWs.on('open', () => {
+    ws.on('open', () => {
       scLog(`OPEN connected for ${dest.username} modelId=${modelId}`);
     });
 
-    stripchatWs.on('message', raw => {
+    ws.on('message', raw => {
       const msg = raw.toString();
       scLog(msg.length < 400 ? msg : msg.slice(0, 400) + '…');
 
@@ -573,23 +602,23 @@ async function startStripchatChat() {
       if (msg.startsWith('0')) {
         try {
           const info = JSON.parse(msg.slice(1));
-          stripchatWs.send('40');
+          ws.send('40');
           if (stripchatPingTimer) clearInterval(stripchatPingTimer);
           stripchatPingTimer = setInterval(() => {
-            if (stripchatWs?.readyState === 1) stripchatWs.send('3');
+            if (ws.readyState === 1) ws.send('3');
           }, info.pingInterval || 25000);
         } catch {}
         return;
       }
 
-      if (msg === '2') { stripchatWs?.send('3'); return; } // ping → pong
+      if (msg === '2') { ws.send('3'); return; } // ping → pong
 
       // Socket.io CONNECT ack — join the model's room
       if (msg.startsWith('40')) {
         const joinPayload = modelId
           ? JSON.stringify(['join', { roomId: String(modelId), viewerUsername: '' }])
           : JSON.stringify(['join', { username: dest.username.toLowerCase(), viewerUsername: '' }]);
-        stripchatWs.send('42' + joinPayload);
+        ws.send('42' + joinPayload);
         scLog(`SENT join roomId=${modelId} username=${dest.username}`);
         mainWindow?.webContents.send('desktop:chat-status', buildChatStatus());
         return;
@@ -643,17 +672,17 @@ async function startStripchatChat() {
       } catch {}
     });
 
-    stripchatWs.on('close', () => {
+    ws.on('close', () => {
+      if (stripchatWs !== ws) return;   // an old socket closing late — a newer one owns the state
       scLog('WS closed — will retry in 6s');
       stripchatWs = null;
       if (stripchatPingTimer) { clearInterval(stripchatPingTimer); stripchatPingTimer = null; }
-      if (storedToken) stripchatRetryTimer = setTimeout(() => startStripchatChat(), 6000);
+      if (storedToken && !stripchatRetryTimer) stripchatRetryTimer = setTimeout(() => { stripchatRetryTimer = null; startStripchatChat(); }, 6000);
     });
 
-    stripchatWs.on('error', err => {
+    ws.on('error', err => {
       scLog(`WS error: ${err.message}`);
-      stripchatWs?.terminate();
-      stripchatWs = null;
+      try { ws.terminate(); } catch {}   // 'close' follows and schedules the retry
     });
   } catch (err) {
     scLog(`startStripchatChat threw: ${err.message}`);
@@ -663,8 +692,10 @@ async function startStripchatChat() {
 function stopStripchatChat() {
   if (stripchatRetryTimer) { clearTimeout(stripchatRetryTimer); stripchatRetryTimer = null; }
   if (stripchatPingTimer)  { clearInterval(stripchatPingTimer); stripchatPingTimer = null; }
-  stripchatWs?.terminate();
-  stripchatWs = null;
+  stripchatGen++;                       // cancels a start that is still awaiting
+  const ws = stripchatWs;
+  stripchatWs = null;                   // cleared first so the close handler sees it is stale
+  try { ws?.terminate(); } catch {}
 }
 
 // ── Toys (tip-activated; see toy-manager.js) ──────────────────────────────────
@@ -953,9 +984,41 @@ const streamGuard = createStreamGuard({
     if (st.outputActive) return;
     await obsClient.call('StartStream');
   },
-  notify: (m) => mainWindow?.webContents.send('desktop:stream-error', m),
+  notify: (m, info) => sendStreamNotice(m, !!(info && info.reconnecting)),
   log: (m, d) => logger.info('[stream-guard] ' + m, d),
+  maxAttempts: 10,   // ~4 minutes of retries — long enough to ride out a router restart
 });
+
+// One place that tells the window about stream trouble. `reconnecting: true` means
+// "we're still trying, the show is not over" — the window keeps END SHOW visible
+// instead of flipping back to GO LIVE while a retry is in flight.
+function sendStreamNotice(message, reconnecting = false) {
+  mainWindow?.webContents.send('desktop:stream-error', { message, reconnecting });
+}
+
+// Stop the stream cleanly (so the sites see a proper end, not a dead connection)
+// before logging out / quitting. Never throws, never waits longer than ~4s.
+async function stopStreamGracefully(reason) {
+  streamGuard.setWantLive(false);
+  const client = obsClient;
+  if (!client || !obsConnected) return false;
+  const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+  try {
+    const st = await withTimeout(client.call('GetStreamStatus'), 1500);
+    if (!st.outputActive) return false;
+    await withTimeout(client.call('StopStream'), 1500);
+    for (let i = 0; i < 10; i++) {
+      await new Promise(r => setTimeout(r, 200));
+      const s2 = await withTimeout(client.call('GetStreamStatus'), 1000);
+      if (!s2.outputActive) break;
+    }
+    logger.info('Stream stopped cleanly', { reason });
+    return true;
+  } catch (e) {
+    logger.warn('Clean stream stop failed', { reason, error: e.message });
+    return false;
+  }
+}
 
 // If OBS crashes (or is closed) while the app is running, bring it back automatically.
 const obsRespawnOk = obsMan.createRespawnLimiter();
@@ -964,10 +1027,11 @@ obsMan.onUnexpectedExit((code) => {
   logger.warn('OBS exited unexpectedly', { code });
   if (!obsRespawnOk()) {
     logger.error('OBS keeps crashing — giving up auto-restart');
-    mainWindow?.webContents.send('desktop:stream-error', 'The video engine keeps stopping. Please close and reopen the app.');
+    streamGuard.setWantLive(false);
+    sendStreamNotice('The video engine keeps stopping. Please close and reopen TMTCams.');
     return;
   }
-  mainWindow?.webContents.send('desktop:stream-error', 'The video engine stopped — restarting it now. If you were live, your stream will resume automatically.');
+  sendStreamNotice('The video engine stopped — restarting it now. If you were live, your stream will resume automatically.', streamGuard.isWantLive());
   setTimeout(() => {
     if (!storedToken) return;
     try { obsMan.spawnObs(); logger.info('OBS respawned'); } catch (e) { logger.error('OBS respawn failed', { error: e.message }); }
@@ -981,38 +1045,75 @@ function scheduleObsReconnect(wsPassword) {
   if (!storedToken || obsReconnectTimer) return;
   obsReconnectTimer = setTimeout(() => {
     obsReconnectTimer = null;
-    connectObs(wsPassword);
+    connectObs(wsPassword).catch(e => logger.warn('OBS connect error', { error: e.message }));
   }, 3000);
 }
 
-async function connectObs(wsPassword) {
-  if (obsClient) return;
-  const OBS = await getOBSClass();
-  obsClient = new OBS();
+function cancelObsReconnect() {
+  if (obsReconnectTimer) { clearTimeout(obsReconnectTimer); obsReconnectTimer = null; }
+}
 
-  obsClient.on('ConnectionClosed', () => {
+// Drop the OBS connection on purpose (logout / quit) without triggering a reconnect.
+function disconnectObs() {
+  cancelObsReconnect();
+  const client = obsClient;
+  obsClient = null; obsConnected = false; cachedMicName = null;
+  if (client) { try { client.removeAllListeners(); } catch {} try { Promise.resolve(client.disconnect()).catch(() => {}); } catch {} }
+}
+
+let obsConnecting = false;
+async function connectObs(wsPassword) {
+  // One attempt at a time, and never after logout (a late timer must not revive OBS).
+  if (obsClient || obsConnecting || !storedToken) return;
+  obsConnecting = true;
+  let client;
+  try {
+    const OBS = await getOBSClass();
+    client = new OBS();
+  } catch (e) {
+    obsConnecting = false;
+    logger.error('OBS client failed to load', { error: e.message });
+    return;
+  }
+  obsClient = client;
+  obsConnecting = false;
+
+  client.on('ConnectionClosed', () => {
+    // A stale socket closing late must not wipe out a newer, healthy connection.
+    if (obsClient !== client) return;
     obsClient     = null;
     cachedMicName = null;
     // Only warn on a genuine drop of an already-established connection. During
     // OBS's ~20s boot the socket closes repeatedly before its WS server is up —
     // that's expected, so don't flood the logs with false disconnect warnings.
     if (obsConnected) logger.warn('OBS disconnected — will retry');
+    const wasConnected = obsConnected;
     obsConnected = false;
-    mainWindow?.webContents.send('desktop:obs-status', { connected: false });
+    mainWindow?.webContents.send('desktop:obs-status', { connected: false, status: wasConnected ? 'Studio disconnected — reconnecting…' : undefined });
+    // The stream state can no longer be polled — tell the window right away so it
+    // never keeps showing a healthy "live" state for a studio that is gone.
+    if (wasConnected) sendStatusUpdate({ outputActive: false });
     scheduleObsReconnect(wsPassword);
   });
 
-  obsClient.on('StreamStateChanged', ({ outputActive, outputState }) => {
+  client.on('StreamStateChanged', ({ outputActive, outputState }) => {
     if (outputState === 'OBS_WEBSOCKET_OUTPUT_ERROR') {
       logger.error('OBS stream error', { outputState });
       if (streamGuard.isWantLive()) streamGuard.onStreamStopped('error');
-      else mainWindow?.webContents.send('desktop:stream-error', 'Stream failed — check your network or stream settings.');
+      else sendStreamNotice('Stream failed — check your internet connection and your stream key in Settings.');
     } else if (outputState === 'OBS_WEBSOCKET_OUTPUT_STOPPED') {
       logger.info('OBS stream state changed', { outputState, outputActive });
       streamGuard.onStreamStopped('stopped');
     } else if (outputState === 'OBS_WEBSOCKET_OUTPUT_STARTED') {
       logger.info('OBS stream state changed', { outputState, outputActive });
       streamGuard.onStreamStarted();
+    } else if (outputState === 'OBS_WEBSOCKET_OUTPUT_RECONNECTING') {
+      // Tell the window straight away (the poll is seconds behind).
+      logger.warn('Stream connection lost — OBS is reconnecting', { outputState });
+      sendStatusUpdate({ outputActive: true, outputReconnecting: true });
+    } else if (outputState === 'OBS_WEBSOCKET_OUTPUT_RECONNECTED') {
+      logger.info('Stream reconnected', { outputState });
+      sendStatusUpdate({ outputActive: true });
     } else {
       logger.info('OBS stream state changed', { outputState, outputActive });
     }
@@ -1020,7 +1121,8 @@ async function connectObs(wsPassword) {
 
   sendStartupStatus('obs', 'loading', 'Connecting to OBS…');
   try {
-    await obsClient.connect(`ws://127.0.0.1:${OBS_WS_PORT}`, wsPassword);
+    await client.connect(`ws://127.0.0.1:${OBS_WS_PORT}`, wsPassword);
+    if (obsClient !== client) { try { client.disconnect(); } catch {} return; }   // logged out meanwhile
     console.log('[OBS ws] connected');
 
     // Only switch profile / scene-collection when NOT already current.
@@ -1055,7 +1157,7 @@ async function connectObs(wsPassword) {
     } catch {}
 
     // Keep UI in sync if OBS itself changes mute state (hotkey, OBS UI, etc.)
-    obsClient.on('InputMuteStateChanged', ({ inputName, inputMuted }) => {
+    client.on('InputMuteStateChanged', ({ inputName, inputMuted }) => {
       if (cachedMicName && inputName === cachedMicName) {
         logger.info('Mic mute changed', { muted: inputMuted, source: 'obs' });
         mainWindow?.webContents.send('desktop:mute-state', { muted: inputMuted });
@@ -1070,27 +1172,64 @@ async function connectObs(wsPassword) {
     } catch {
       logger.info('OBS connected', { port: OBS_WS_PORT, mic: cachedMicName, platforms: streamPlatforms });
     }
+    if (obsClient !== client) return;   // dropped while we were setting up
     sendStartupStatus('obs', 'done', 'OBS ready');
     obsConnected = true;
-    if (obsReconnectTimer) { clearTimeout(obsReconnectTimer); obsReconnectTimer = null; }
+    cancelObsReconnect();
     mainWindow?.webContents.send('desktop:obs-status', { connected: true });
     streamGuard.onObsReconnected();
   } catch (err) {
+    if (obsClient !== client) return;   // superseded (logout / newer attempt)
     obsClient = null;
-    mainWindow?.webContents.send('desktop:obs-status', { connected: false, status: 'Starting OBS…' });
+    obsConnected = false;
+    try { Promise.resolve(client.disconnect()).catch(() => {}); } catch {}
+    mainWindow?.webContents.send('desktop:obs-status', { connected: false, status: 'Starting your studio…' });
     scheduleObsReconnect(wsPassword);
   }
 }
 
 // ── Status polling ────────────────────────────────────────────────────────────
-function startStatusPolling(token) {
+// Pushes the stream state to the window and the dashboard. Always state-driven:
+// `reconnecting` is true while the model wants to be live but the stream is down.
+let lastKnownLive = false;
+function sendStatusUpdate(stream, extra = {}) {
+  // OBS keeps its output "active" while it is re-dialling the site, so that alone
+  // is not "live": nothing reaches the viewers until it reconnects.
+  const active          = !!stream.outputActive;
+  const obsReconnecting = active && !!stream.outputReconnecting;
+  const live            = active && !obsReconnecting;
+  const payload = {
+    live,
+    reconnecting:  obsReconnecting || (!live && streamGuard.isWantLive()),
+    platforms:     streamPlatforms,
+    bitrate:       live ? (extra.bitrate || 0) : 0,
+    droppedFrames: stream.outputDroppedFrames || 0,
+    cpuUsage:      typeof extra.cpuUsage === 'number' ? extra.cpuUsage : null,
+  };
+  lastKnownLive = live;
+  mainWindow?.webContents.send('desktop:status-update', payload);
+  return payload;
+}
+
+function startStatusPolling() {
   if (statusInterval) return;
   let inFlight = false;
   statusInterval = setInterval(async () => {
-    if (!obsClient || !token || inFlight) return;   // skip if OBS is slow to answer
+    // Read the token fresh each tick: after re-login / "open as model" the old
+    // one would post status for the wrong account.
+    const token = storedToken;
+    if (!token || inFlight) return;   // skip if OBS is slow to answer
+    if (!obsClient || !obsConnected) {
+      // Studio is down: keep the window honest instead of freezing on the last state.
+      const payload = sendStatusUpdate({ outputActive: false });
+      apiFetch('POST', '/api/desktop/status', payload, token).catch(() => {});
+      return;
+    }
     inFlight = true;
     try {
       const stream = await obsClient.call('GetStreamStatus');
+      let cpuUsage = null;
+      try { cpuUsage = Math.round((await obsClient.call('GetStats')).cpuUsage); } catch {}
 
       const now         = Date.now();
       const deltaBytes  = Math.max(0, (stream.outputBytes ?? 0) - lastTotalBytes);
@@ -1099,15 +1238,7 @@ function startStatusPolling(token) {
       lastTotalBytes = stream.outputBytes ?? 0;
       lastPollTime   = now;
 
-      const payload = {
-        live:          stream.outputActive,
-        platforms:     streamPlatforms,
-        bitrate:       bitrateKbps,
-        droppedFrames: stream.outputDroppedFrames,
-        cpuUsage:      0,
-      };
-
-      mainWindow?.webContents.send('desktop:status-update', payload);
+      const payload = sendStatusUpdate(stream, { bitrate: bitrateKbps, cpuUsage });
       apiFetch('POST', '/api/desktop/status', payload, token).catch(() => {});
 
       // Log stream health warnings while live
@@ -1183,8 +1314,8 @@ async function bootstrapModelSession(token, username) {
     }
   }
 
-  if (obsLaunched) connectObs(wsPassword);
-  startStatusPolling(token);
+  if (obsLaunched) connectObs(wsPassword).catch(() => {});
+  startStatusPolling();
 
   // Restore Stripchat session from cloud — if found, reload the broadcast view
   // so the model skips the login screen on this machine too.
@@ -1226,7 +1357,7 @@ async function bootstrapModelSession(token, username) {
 ipcMain.handle('desktop:login', async (_e, { username, password }) => {
   // Local admin gate — opens the in-app Admin overview. Our own fixed creds,
   // independent of any model account or the website admin login.
-  if ((username || '').toLowerCase() === ADMIN_USER && password === ADMIN_PASS) {
+  if (ADMIN_PASS && typeof password === 'string' && (username || '').toLowerCase() === ADMIN_USER.toLowerCase() && password === ADMIN_PASS) {
     logger.info('Admin overview login (desktop)');
     return { ok: true, admin: true };
   }
@@ -1241,7 +1372,7 @@ ipcMain.handle('desktop:login', async (_e, { username, password }) => {
     return { ok: true };
   } catch (err) {
     console.error('[desktop:login]', err);
-    const code = err.code || err.name || 'UNKNOWN';
+    const code = (err.cause && err.cause.code) || err.code || err.name || 'UNKNOWN';   // fetch() puts the socket error on err.cause
     logger.error('Login network error', { code, message: err.message });
     // Flush now even without a token — pre-auth logs will be sent once logger has a token later
     if (err.name === 'AbortError') {
@@ -1258,16 +1389,19 @@ ipcMain.handle('desktop:login', async (_e, { username, password }) => {
     }
     if (code === 'EPERM' || code === 'EACCES') {
       logger.error('OBS config permission error — app may be installed in Program Files', { code, message: err.message });
-      return { ok: false, error: 'Permission denied writing OBS config. Try reinstalling TMT Native outside of Program Files (e.g. your Desktop or Documents).' };
+      return { ok: false, error: 'Permission denied writing OBS config. Try reinstalling TMTCams outside of Program Files (e.g. your Desktop or Documents).' };
     }
-    return { ok: false, error: `Cannot reach the server (${code}). Check your internet — if it keeps happening, your antivirus may be blocking TMT Native.` };
+    return { ok: false, error: `Cannot reach the server (${code}). Check your internet — if it keeps happening, your antivirus may be blocking TMTCams.` };
   }
 });
 
 ipcMain.handle('desktop:get-token', () => storedToken || loadToken());
 
-ipcMain.handle('desktop:logout', () => {
+ipcMain.handle('desktop:logout', async () => {
   logger.info('Logout');
+  // End the show properly first — otherwise the sites just see the feed die.
+  await stopStreamGracefully('logout');
+  await logger.flush().catch(() => {});
   logger.stop();
   logger.clearToken();
   const tokenToDelete = storedToken;   // capture before clearToken() nulls it
@@ -1277,9 +1411,10 @@ ipcMain.handle('desktop:logout', () => {
   stopViewerCountPolling();
   stopStripchatChat();
   stopAutoFixer();
-  try { obsClient?.disconnect(); } catch {}
-  obsClient = null;
+  disconnectObs();
   obsMan.killObs();
+  lastMultiRtmpSig = null;
+  mainWindow?.webContents.send('desktop:status-update', { live: false, reconnecting: false, platforms: [], bitrate: 0, droppedFrames: 0, cpuUsage: null });
   if (tokenToDelete) cookieSync.deleteAllCookies(tokenToDelete).catch(() => {});
 });
 
@@ -1647,6 +1782,9 @@ ipcMain.handle('desktop:go-live', async () => {
 
 ipcMain.handle('desktop:go-offline', async () => {
   logger.info('Go offline: stopping');
+  // First thing: the model no longer wants to be live, so nothing may auto-resume
+  // the stream while the (slow) Stripchat step below is running.
+  streamGuard.setWantLive(false);
 
   // ── Stripchat stop (soft fail — OBS stop always runs) ────────────────
   const hasStripchat = streamDestinations.some(d => d.name.toLowerCase() === 'stripchat');
@@ -1665,10 +1803,23 @@ ipcMain.handle('desktop:go-offline', async () => {
 
   // ── OBS ──────────────────────────────────────────────────────────────
   streamGuard.setWantLive(false);
-  if (!obsClient) { logger.warn('Go offline: OBS not connected'); return { ok: false, stage: 'obs', error: friendlyStreamError('Not connected') }; }
+  if (!obsClient) {
+    // Studio is down, so nothing is being sent — and auto-resume is now cancelled.
+    logger.warn('Go offline: OBS not connected (auto-resume cancelled)');
+    sendStatusUpdate({ outputActive: false });
+    return { ok: true };
+  }
   try {
+    // Ending a show that is not sending right now (e.g. mid-reconnect) is a success, not an error.
+    const st = await obsClient.call('GetStreamStatus').catch(() => null);
+    if (st && !st.outputActive && !st.outputReconnecting) {
+      logger.info('Go offline: stream already stopped');
+      sendStatusUpdate({ outputActive: false });
+      return { ok: true };
+    }
     await obsClient.call('StopStream');
     logger.info('Go offline: OBS stream stopped');
+    sendStatusUpdate({ outputActive: false });
     return { ok: true };
   } catch (err) {
     logger.error('Go offline: OBS stop failed', { error: err.message });
@@ -2300,10 +2451,81 @@ ipcMain.handle('desktop:get-debug-info', async () => {
   };
 });
 
-// ── Open URL in default browser ───────────────────────────────────────────────
-ipcMain.handle('desktop:open-external', (_e, { url }) => {
-  shell.openExternal(url);
+// ── Send logs to support (one click) ─────────────────────────────────────────
+// Always writes a scrubbed report file locally; when logged in and online it also
+// uploads the app log + a short OBS log tail to the dashboard. If the upload can't
+// happen, the file is revealed in Explorer so the model can send it by hand.
+function latestObsLog() {
+  try {
+    const logDir  = path.join(obsMan.getObsDir(), 'config', 'obs-studio', 'logs');
+    const entries = fs.readdirSync(logDir)
+      .map(f => ({ f, mt: fs.statSync(path.join(logDir, f)).mtimeMs }))
+      .sort((a, b) => b.mt - a.mt);
+    if (entries.length) return fs.readFileSync(path.join(logDir, entries[0].f), 'utf8');
+  } catch {}
+  return '';
+}
+
+let sendingLogs = false;
+ipcMain.handle('desktop:send-logs', async (_e, opts = {}) => {
+  if (sendingLogs) return { ok: false, busy: true, message: 'Already sending — one moment…' };
+  sendingLogs = true;
+  try {
+    const obsLog = latestObsLog();
+    logger.info('Support report requested', {
+      obsConnected: !!obsClient, live: lastKnownLive, wantLive: streamGuard.isWantLive(),
+      destinations: (streamDestinations || []).map(d => ({ name: d.name, enabled: d.enabled !== false })),
+    });
+    const report = supportReport.buildReport({
+      appName: APP_TITLE, version: app.getVersion(), platform: process.platform,
+      osVersion: require('os').release(), sessionId: logger.sessionId,
+      obsConnected: !!obsClient, live: lastKnownLive, wantLive: streamGuard.isWantLive(),
+      username: storedToken ? '(logged in)' : '',
+      destinations: (streamDestinations || []).map(d => ({ name: d.name, enabled: d.enabled !== false })),
+      appLog: logger.readLocalTail(400000), obsLog,
+    });
+    let file = null;
+    try {
+      const dir = logger.logDir || path.join(app.getPath('userData'), 'logs');
+      fs.mkdirSync(dir, { recursive: true });
+      file = path.join(dir, 'TMTCams-support-report.txt');
+      fs.writeFileSync(file, report, 'utf8');
+    } catch (err) { file = null; logger.warn('Could not write support report', { error: err.message }); }
+
+    let uploaded = false;
+    if (storedToken) {
+      // The OBS log is the part the dashboard never sees otherwise — attach its tail.
+      const obsTail = supportReport.scrubText(supportReport.tail(obsLog, 7000));
+      if (obsTail) logger.info('OBS log tail (support report)', { tail: obsTail });
+      uploaded = await logger.flushAll(12000);
+    }
+    if (!uploaded && file && !opts.noReveal && process.env.TMT_TEST_HOOKS !== '1') { try { shell.showItemInFolder(file); } catch {} }
+    return {
+      ok: uploaded || !!file, uploaded, file,
+      message: uploaded
+        ? 'Logs sent. Tell your manager you sent them.'
+        : file
+          ? 'Could not reach the server, so the logs were saved to a file instead. Send that file to your manager.'
+          : 'Could not collect the logs. Please tell your manager.',
+    };
+  } finally { sendingLogs = false; }
 });
+
+ipcMain.handle('desktop:open-logs-folder', () => {
+  const dir = logger.logDir || path.join(app.getPath('userData'), 'logs');
+  try { fs.mkdirSync(dir, { recursive: true }); shell.openPath(dir); return { ok: true }; } catch { return { ok: false }; }
+});
+
+// ── Open URL in default browser ───────────────────────────────────────────────
+ipcMain.handle('desktop:open-external', (_e, { url } = {}) => {
+  // Only ever hand real web links to the OS — never file:, ms-settings:, etc.
+  let ok = false;
+  try { ok = ['http:', 'https:'].includes(new URL(String(url)).protocol); } catch {}
+  if (!ok) { logger.warn('Blocked open-external', { url: String(url).slice(0, 200) }); return { ok: false }; }
+  shell.openExternal(String(url));
+  return { ok: true };
+});
+
 
 // ── Broadcast view (Stripchat broadcast centre — model-facing) ───────────────
 function createBroadcastView() {
@@ -2680,61 +2902,53 @@ function semverGt(a, b) {
   return false;
 }
 
-function checkForUpdates(silent = false) {
+async function checkForUpdates(silent = false) {
   const platform     = process.platform === 'win32' ? 'windows'
                      : process.platform === 'darwin' ? 'macos'
                      : 'linux';
   const localVersion = app.getVersion();
   const url          = `${API_BASE}/api/desktop/version?platform=${platform}`;
-
-  const req = https.get(url, (res) => {
-    let body = '';
-    res.on('data', chunk => { body += chunk; });
-    res.on('end', () => {
-      try {
-        const { version: serverVersion } = JSON.parse(body);
-        if (!serverVersion) return;
-
-        if (semverGt(serverVersion, localVersion)) {
-          dialog.showMessageBox(mainWindow, {
-            type:      'info',
-            title:     'Update Available',
-            message:   `TMT Native ${serverVersion} is available`,
-            detail:    `You're on v${localVersion}. Download the latest version from the TMT Agency dashboard.`,
-            buttons:   ['Download Now', 'Later'],
-            defaultId: 0,
-          }).then(({ response }) => {
-            if (response === 0) shell.openExternal(`${API_BASE}/download-app`);
-          }).catch(() => {});
-        } else if (!silent) {
-          dialog.showMessageBox(mainWindow, {
-            type:    'info',
-            title:   'Up to Date',
-            message: `TMT Native v${localVersion} is the latest version.`,
-            buttons: ['OK'],
-          }).catch(() => {});
-        }
-      } catch { /* ignore malformed response */ }
-    });
-  });
-
-  req.on('error', (err) => {
-    if (!silent) {
-      dialog.showMessageBox(mainWindow, {
-        type:    'warning',
-        title:   'Update Check Failed',
-        message: 'Could not connect to the update server.',
-        detail:  err.message,
-        buttons: ['OK'],
-      }).catch(() => {});
+  const box = opts => (mainWindow ? dialog.showMessageBox(mainWindow, opts) : dialog.showMessageBox(opts)).catch(() => ({ response: -1 }));
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    const { version: serverVersion } = await res.json();
+    if (!serverVersion) throw new Error('The update server gave no version.');
+    if (semverGt(serverVersion, localVersion)) {
+      logger.info('Update available', { serverVersion, localVersion });
+      // Never interrupt a live show with a pop-up; the next launch will offer it again.
+      if (silent && streamGuard.isWantLive()) return { ok: true, update: serverVersion };
+      const { response } = await box({
+        type:      'info',
+        title:     'Update Available',
+        message:   `${APP_TITLE} ${serverVersion} is available`,
+        detail:    `You're on v${localVersion}. Download the new version, then run it — your login and settings are kept.`,
+        buttons:   ['Download Now', 'Later'],
+        defaultId: 0,
+      });
+      if (response === 0) shell.openExternal(`${API_BASE}/download-app`);
+      return { ok: true, update: serverVersion };
     }
-  });
-
-  req.setTimeout(8000, () => { req.destroy(); });
+    if (!silent) await box({ type: 'info', title: 'Up to Date', message: `${APP_TITLE} v${localVersion} is the latest version.`, buttons: ['OK'] });
+    return { ok: true, update: null };
+  } catch (err) {
+    if (!silent) await box({
+      type:    'warning',
+      title:   'Update Check Failed',
+      message: 'Could not check for updates.',
+      detail:  'Check your internet connection and try again.',
+      buttons: ['OK'],
+    });
+    return { ok: false, error: err.message };
+  }
 }
 
-ipcMain.handle('desktop:check-for-updates', () => checkForUpdates(false));
-ipcMain.handle('desktop:force-close', () => { forceCloseWindow = true; mainWindow?.close(); });
+ipcMain.handle('desktop:check-for-updates', () => { checkForUpdates(false); });
+ipcMain.handle('desktop:force-close', async () => {
+  // The model confirmed "close & end show": end it cleanly, then close.
+  await stopStreamGracefully('window-close');
+  forceCloseWindow = true;
+  mainWindow?.close();
+});
 ipcMain.handle('desktop:get-app-version',   () => app.getVersion());
 
 ipcMain.handle('desktop:sc-login-status', async () => {
@@ -2747,7 +2961,7 @@ ipcMain.handle('desktop:sc-login-status', async () => {
                        !url.includes('/login') &&
                        !url.includes('/signin') };
   } catch {
-    return { loggedIn: false };
+    return { loggedIn: false, known: false };
   }
 });
 
@@ -2760,6 +2974,7 @@ function createWindow() {
     minHeight:       600,
     frame:           false,
     backgroundColor: '#000000',
+    title:           APP_TITLE,
     webPreferences: {
       preload:          path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -2815,7 +3030,20 @@ function createWindow() {
   chatManager.start(chatConfig);
 }
 
+// Resolve with the promise, or reject with Error('deadline') after ms — startup
+// must not hang on a slow connection (the app then falls back to what it has cached).
+function withDeadline(promise, ms) {
+  let t;
+  return Promise.race([
+    promise,
+    new Promise((_, rej) => { t = setTimeout(() => rej(new Error('deadline')), ms); }),
+  ]).finally(() => clearTimeout(t));
+}
+
 app.whenReady().then(async () => {
+  cookieSync.setBase(API_BASE);
+  logger.setBase(API_BASE);
+  logger.setLogDir(path.join(app.getPath('userData'), 'logs'));
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {
     cb(permission === 'media');
   });
@@ -2830,7 +3058,7 @@ app.whenReady().then(async () => {
     logger.start(token, API_BASE);
     const ext = loadDestExtProps();
     try {
-      const cloudDests = await cloudLoadDestinations(token);
+      const cloudDests = await withDeadline(cloudLoadDestinations(token), 6000);
       if (cloudDests !== null) {
         streamDestinations = mergeWithExt(cloudDests, ext);
         saveDestCache(streamDestinations);
@@ -2853,8 +3081,8 @@ app.whenReady().then(async () => {
         try { obsMan.spawnObs(); obsLaunched = true; }
         catch (err) { console.error('[OBS spawn on resume]', err.message); }
       }
-      if (obsLaunched) connectObs(wsPassword);
-      startStatusPolling(storedToken);
+      if (obsLaunched) connectObs(wsPassword).catch(() => {});
+      startStatusPolling();
       startAutoFixer();
     }
   }
@@ -2863,8 +3091,8 @@ app.whenReady().then(async () => {
   // embedded pages load already authenticated on the first navigation.
   if (storedToken) {
     const [rSc, rCb] = await Promise.all([
-      cookieSync.restoreCookies(storedToken, 'stripchat',  'persist:stripchat').catch(() => ({ ok: false, reason: 'exception' })),
-      cookieSync.restoreCookies(storedToken, 'chaturbate', 'persist:chaturbate').catch(() => ({ ok: false, reason: 'exception' })),
+      withDeadline(cookieSync.restoreCookies(storedToken, 'stripchat',  'persist:stripchat'),  5000).catch(e => ({ ok: false, reason: e.message === 'deadline' ? 'slow-network' : 'exception' })),
+      withDeadline(cookieSync.restoreCookies(storedToken, 'chaturbate', 'persist:chaturbate'), 5000).catch(e => ({ ok: false, reason: e.message === 'deadline' ? 'slow-network' : 'exception' })),
     ]);
     scLog(`[cookie-sync] restore@startup SC → ${rSc.ok ? `OK (${rSc.injected} cookies)` : ('FAIL ' + (rSc.reason || ''))}`);
     scLog(`[cookie-sync] restore@startup CB → ${rCb.ok ? `OK (${rCb.injected} cookies)` : ('FAIL ' + (rCb.reason || ''))}`);
@@ -2881,26 +3109,42 @@ app.whenReady().then(async () => {
   app.on('activate', () => { if (!mainWindow) createWindow(); });
 });
 
-app.on('window-all-closed', () => {
+function stopEverything() {
   stopStatusPolling();
   stopEventsPolling();
   stopViewerCountPolling();
   stopStripchatChat();
   stopAutoFixer();
+  try { chatManager?.stop(); } catch {}
+  try { toyMan?.shutdown(); } catch {}
+  disconnectObs();
   obsMan.killObs();
-  if (process.platform !== 'darwin') app.quit();
+}
+
+app.on('window-all-closed', async () => {
+  if (process.platform !== 'darwin') { app.quit(); return; }
+  await stopStreamGracefully('window-closed');
+  stopEverything();
 });
 
-app.on('before-quit', () => {
+let quitStage = 0;   // 0 = running, 1 = ending the show, 2 = cleaned up
+app.on('before-quit', (e) => {
   appQuitting = true;
+  if (quitStage === 2) return;
+  e.preventDefault();
+  if (quitStage === 1) return;
+  quitStage = 1;
   logger.info('App closing');
-  logger.stop();
-  stopStatusPolling();
-  stopEventsPolling();
-  stopViewerCountPolling();
-  stopStripchatChat();
-  stopAutoFixer();
-  chatManager?.stop();
-  try { toyMan?.shutdown(); } catch {}
-  obsMan.killObs();
+  // If a show is running, end it properly (so the sites see a clean stop rather
+  // than a dead feed) and get the last logs out — then really quit.
+  Promise.resolve()
+    .then(() => stopStreamGracefully('quit'))
+    .then(() => withDeadline(logger.flush(), 2500).catch(() => {}))
+    .catch(() => {})
+    .then(() => {
+      logger.stop();
+      stopEverything();
+      quitStage = 2;
+      app.quit();
+    });
 });

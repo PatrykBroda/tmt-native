@@ -1,8 +1,8 @@
-// ── TMT Native — Chat Reader Configuration ────────────────────────────────────
+// ── TMTCams — Chat Reader Configuration ────────────────────────────────────
 //
 // HOW TO FIND SELECTORS
 // ─────────────────────
-// 1. Launch TMT Native and press F11 — this opens DevTools for the hidden
+// 1. Launch TMTCams and press F11 — this opens DevTools for the hidden
 //    Stripchat chat-reader view (the public room, not the broadcast centre).
 // 2. Go live so chat messages appear, then switch to the Elements tab.
 // 3. Inspect one message row → walk UP the DOM until you find the scrolling

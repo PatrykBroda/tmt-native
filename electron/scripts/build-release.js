@@ -1,29 +1,38 @@
 'use strict';
-// node scripts/build-release.js
-// Produces the upload-ready NSIS installer: dist/TMT-Streaming-Setup-<version>.exe
+// node scripts/build-release.js [--mac] [--desktop]
+// Produces the upload-ready installer: dist/TMTCams-Setup-<version>.exe (or .dmg)
+//
+//   --desktop   (Windows, optional) also copy the installer to the Desktop and
+//               refresh the Desktop/TMTCams/ dev copy. Off by default so a build
+//               never touches anything outside dist/.
 const { execSync } = require('child_process');
 const fs   = require('fs');
 const path = require('path');
-const { syncUnpackedToDesktop } = require('./_sync-desktop');
+const { syncUnpackedToDesktop, killAppProcesses, APP_NAME } = require('./_sync-desktop');
 
 const ROOT     = path.join(__dirname, '..');
 const DIST     = path.join(ROOT, 'dist');
 const pkg      = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const isMac    = process.argv.includes('--mac') || process.platform === 'darwin';
+const toDesktop = process.argv.includes('--desktop') && !process.env.CI;
 const platform = isMac ? 'macOS DMG' : 'Windows NSIS installer';
 const flag     = isMac ? '--mac'      : '--win';
 
-console.log(`\n━━━  TMT Native — release build  (v${pkg.version} · ${platform})  ━━━\n`);
+console.log(`\n━━━  ${APP_NAME} — release build  (v${pkg.version} · ${platform})  ━━━\n`);
 
-// Kill any running instances (Windows only, to avoid file-lock errors)
-if (process.platform === 'win32') {
+// Stop a copy of the app running out of dist/ (file locks). Only that — never
+// other apps that happen to have "TMT" or "electron" in their name.
+killAppProcesses([path.join(DIST, 'win-unpacked')]);
+
+// The app icon is generated (assets/icon.ico + icon.png are gitignored). On a
+// fresh clone / CI they are missing, so make them before building.
+if (!fs.existsSync(path.join(ROOT, 'assets', isMac ? 'icon.png' : 'icon.ico'))) {
   try {
-    execSync(
-      'powershell -Command "Get-Process | Where-Object { $_.Name -like \'*TMT*\' -or $_.Name -like \'*electron*\' } | Stop-Process -Force -ErrorAction SilentlyContinue"',
-      { stdio: 'ignore' }
-    );
-  } catch {}
-  execSync('powershell -Command "Start-Sleep -Seconds 2"', { stdio: 'ignore' });
+    console.log('App icon missing — generating it from assets/icon.svg…');
+    execSync('node scripts/make-icon.js', { cwd: ROOT, stdio: 'inherit', timeout: 120000 });
+  } catch {
+    console.warn('⚠  Could not generate the app icon — the build will use the default Electron icon.');
+  }
 }
 
 // Build
@@ -45,7 +54,7 @@ try {
 
 // Find the output file
 const ext      = isMac ? 'dmg' : 'exe';
-const outName  = `TMT-Streaming-Setup-${pkg.version}.${ext}`;
+const outName  = `${APP_NAME}-Setup-${pkg.version}.${ext}`;
 const outPath  = path.join(DIST, outName);
 
 if (!fs.existsSync(outPath)) {
@@ -57,23 +66,19 @@ if (!fs.existsSync(outPath)) {
 
 const sizeMb = (fs.statSync(outPath).size / 1024 / 1024).toFixed(0);
 
-// Copy latest installer to Desktop (Windows only), removing stale versioned copies.
-if (process.platform === 'win32') {
+if (toDesktop && process.platform === 'win32') {
   const desktopDir = path.join(require('os').homedir(), 'Desktop');
-  const destPath   = path.join(desktopDir, 'TMT Native.exe');
+  const destPath   = path.join(desktopDir, outName);
   try {
-    // Remove any old versioned installer files left on the Desktop
+    // Remove older installers of this app left on the Desktop (old and new names)
     fs.readdirSync(desktopDir)
-      .filter(f => /^TMT[- ]Streaming[- ]Setup.*\.exe$/i.test(f) || /^TMT Native \d/.test(f))
+      .filter(f => /^TMT[- ]Streaming[- ]Setup.*\.exe$/i.test(f) || /^TMTCams-Setup-.*\.exe$/i.test(f))
       .forEach(f => { try { fs.rmSync(path.join(desktopDir, f)); } catch {} });
     fs.copyFileSync(outPath, destPath);
     console.log(`   Desktop:   ${destPath}  ✓`);
   } catch (e) {
     console.warn(`   Desktop copy failed: ${e.message}`);
   }
-
-  // Also refresh the running app folder (Desktop/TMT Native/) from the same
-  // build, so the installed/running app is never stale vs the installer.
   syncUnpackedToDesktop(path.join(DIST, 'win-unpacked'));
 }
 

@@ -74,7 +74,7 @@ function renderSetup() {
 
   // The one next step, most important first.
   let text, action = null, toSettings = true, kind = '', state = 'todo';
-  if (isStreaming) { card.classList.add('hidden'); return; }
+  if (isStreaming || isReconnecting) { card.classList.add('hidden'); return; }
   card.classList.remove('hidden');
   if (!dests.length)              { text = 'Step 1: connect the site you stream on'; action = 'Connect my site'; }
   else if (!setup.studio)         { text = 'Starting your studio… this takes about a minute'; state = 'wait'; }
@@ -115,6 +115,22 @@ $('close-btn').addEventListener('click', () => window.close());
 // ── OBS status ───────────────────────────────────────────────────────────────
 let obsConnected = false;
 let isStreaming  = false;
+let isReconnecting = false;   // the model pressed GO LIVE and the app is bringing the stream back
+const engaged = () => isStreaming || isReconnecting;
+const RECONNECT_TEXT = 'Connection lost — reconnecting your stream…';
+
+// One place decides what the big button looks like, so it can never disagree with the state.
+function renderLiveButton() {
+  const btn = $('go-live-btn');
+  btn.textContent = engaged() ? 'END SHOW' : 'GO LIVE';
+  btn.classList.toggle('live', isStreaming);
+  btn.classList.toggle('reconnecting', isReconnecting);
+  // While live / reconnecting the button must stay clickable so the show can always be ended.
+  if (engaged()) btn.disabled = false;
+  else if (!goLiveBusy) btn.disabled = !obsConnected;
+  $('cam-btn').disabled = engaged();
+}
+let goLiveBusy = false;
 
 window.api.onObsStatus(({ connected, status, error }) => {
   obsConnected = connected;
@@ -124,8 +140,7 @@ window.api.onObsStatus(({ connected, status, error }) => {
   if (connected) {
     dot.className      = 'obs-dot connected';
     label.textContent  = 'Studio ready';
-    $('go-live-btn').disabled    = false;
-    $('live-status').textContent = isStreaming ? 'You’re live' : 'Ready when you are';
+    $('live-status').textContent = isStreaming ? 'You’re live' : isReconnecting ? RECONNECT_TEXT : 'Ready when you are';
     setup.studio = true;
     // Mic check: OBS answers with the mute state when it found the microphone
     if (setup.mic !== 'ok' && !setup.micTimer) setup.micTimer = setTimeout(() => {
@@ -135,51 +150,69 @@ window.api.onObsStatus(({ connected, status, error }) => {
   } else if (error && !status) {
     dot.className      = 'obs-dot error';
     label.textContent  = 'Studio problem';
-    $('go-live-btn').disabled    = true;
     $('live-status').textContent = error;
     setup.studio = false;
   } else {
     dot.className      = 'obs-dot booting';
-    label.textContent  = 'Studio starting…';
-    $('go-live-btn').disabled    = true;
+    label.textContent  = /reconnect/i.test(status || '') ? 'Studio reconnecting…' : 'Studio starting…';
     $('live-status').textContent = status || 'Starting your studio…';
     setup.studio = false;
   }
+  renderLiveButton();
   renderSetup();
 });
 
 // ── Status polling ────────────────────────────────────────────────────────────
-window.api.onStatusUpdate(({ live, bitrate, droppedFrames, cpuUsage }) => {
-  isStreaming = live;
-  $('stat-bitrate').textContent = live ? bitrate.toLocaleString() : '—';
+window.api.onStatusUpdate(({ live, reconnecting, bitrate, droppedFrames, cpuUsage }) => {
+  const wasEngaged = engaged();
+  isStreaming    = !!live;
+  isReconnecting = !live && !!reconnecting && !goLiveBusy;
+  $('stat-bitrate').textContent = live ? (bitrate || 0).toLocaleString() : '—';
   $('stat-dropped').textContent = live ? droppedFrames            : '—';
   $('stat-cpu').textContent     = typeof cpuUsage === 'number' ? cpuUsage : '—';
 
-  const btn = $('go-live-btn');
   if (live) {
-    btn.textContent = 'END SHOW';
-    btn.classList.add('live');
     $('live-status').textContent = 'You’re live';
-    $('cam-btn').disabled = true;
-  } else {
-    btn.textContent = 'GO LIVE';
-    btn.classList.remove('live');
-    $('cam-btn').disabled = false;
-    if (obsConnected) $('live-status').textContent = 'Ready when you are';
+  } else if (isReconnecting) {
+    $('live-status').textContent = RECONNECT_TEXT;
+  } else if (wasEngaged) {
+    // The show ended (or the app gave up) — put the camera preview back. Keep any
+    // error text that is already on screen.
+    stopProgramPreview();
+    setCameraPlaceholder('&#9679;&nbsp; NO CAMERA');
+    initCamera();
+    if (obsConnected && !$('live-status').dataset.error) $('live-status').textContent = 'Ready when you are';
+  } else if (obsConnected && !goLiveBusy && !$('live-status').dataset.error) {
+    $('live-status').textContent = 'Ready when you are';
   }
+  if (live) delete $('live-status').dataset.error;
+  renderLiveButton();
   renderSetup();
 });
 
 // ── Stream error ──────────────────────────────────────────────────────────────
-window.api.onStreamError(msg => {
+// A notice is either "still trying" (reconnecting: keep END SHOW on screen) or
+// final (the stream is down for good: back to GO LIVE with the reason shown).
+window.api.onStreamError(notice => {
+  const n   = (notice && typeof notice === 'object') ? notice : { message: notice, reconnecting: false };
+  const msg = n.message || 'Streaming failed';
+  if (n.reconnecting) {
+    isStreaming = false;
+    isReconnecting = true;
+    $('live-status').textContent = msg;
+    renderLiveButton();
+    renderSetup();
+    return;
+  }
   isStreaming = false;
+  isReconnecting = false;
   stopProgramPreview();
   setCameraPlaceholder('&#9679;&nbsp; NO CAMERA');
   initCamera();
-  $('live-status').textContent = msg || 'Streaming failed';
-  $('go-live-btn').textContent = 'GO LIVE';
-  $('go-live-btn').classList.remove('live');
-  $('go-live-btn').disabled    = !obsConnected;
+  $('live-status').textContent = msg;
+  $('live-status').dataset.error = '1';
+  renderLiveButton();
+  renderSetup();
 });
 
 // ── Go Live / Stop ────────────────────────────────────────────────────────────
@@ -207,11 +240,16 @@ $('sc-modal-open').addEventListener('click', () => {
 // ── Go Live / Stop ────────────────────────────────────────────────────────────
 $('go-live-btn').addEventListener('click', async () => {
   const btn = $('go-live-btn');
+  if (goLiveBusy) return;
+  const ending = engaged();
   if (isStreaming && !(await askConfirm(END_SHOW_TEXT))) return;   // a mis-click can't end a live show
+  goLiveBusy = true;
   btn.disabled = true;
+  delete $('live-status').dataset.error;
   let result;
   try {
-  if (isStreaming) {
+  if (ending) {
+    isReconnecting = false;             // also cancels an automatic reconnect in progress
     result = await window.api.goOffline();
     stopProgramPreview();
     setCameraPlaceholder('&#9679;&nbsp; NO CAMERA');
@@ -237,11 +275,14 @@ $('go-live-btn').addEventListener('click', async () => {
   if (!result.ok) {
     const prefix = result.stage === 'stripchat' ? '[Stripchat] ' : '';
     $('live-status').textContent = prefix + (result.error || 'Failed');
+    $('live-status').dataset.error = '1';
   } else if (result.stripchatManual) {
     $('live-status').textContent = 'You’re live — click the SC button (top left) and press Start Show on Stripchat';
     if (result.openPanel) window.api.toggleBroadcastView();
   }
-  btn.disabled = !obsConnected;
+  goLiveBusy = false;
+  if (ending && result.ok) { isStreaming = false; isReconnecting = false; }
+  renderLiveButton();
 });
 
 function setScBarVisible(visible, url) {
@@ -696,7 +737,8 @@ window.api.onAuthError(({ code, message }) => {
   if (code === 401) {
     stopProgramPreview();
     stopCamera();
-    isStreaming  = false;
+    isStreaming = false;
+  isReconnecting = false;
     obsConnected = false;
     $('go-live-btn').disabled    = true;
     $('go-live-btn').textContent = 'GO LIVE';
@@ -925,6 +967,26 @@ $('settings-btn').addEventListener('click', async () => {
 
 $('check-updates-btn').addEventListener('click', () => window.api.checkForUpdates());
 
+// One click: send the app's logs to support (or save them to a file when offline).
+async function sendLogsFrom(btn, noteEl) {
+  if (btn.disabled) return;
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Sending…';
+  let res;
+  try { res = await window.api.sendLogs(); }
+  catch { res = { ok: false, message: 'Could not collect the logs. Please tell your manager.' }; }
+  btn.disabled = false;
+  btn.textContent = label;
+  if (noteEl) {
+    noteEl.textContent = res.message || (res.ok ? 'Logs sent.' : 'Could not send the logs.');
+    noteEl.classList.toggle('ok', !!res.uploaded);
+    noteEl.classList.remove('hidden');
+  }
+}
+$('send-logs-btn').addEventListener('click', () => sendLogsFrom($('send-logs-btn'), $('send-logs-note')));
+$('login-send-logs').addEventListener('click', e => { e.preventDefault(); sendLogsFrom($('login-send-logs'), $('login-send-logs-note')); });
+
 $('settings-back-btn').addEventListener('click', async () => {
   showScreen('dashboard'); refreshChatStatus();
   try { const { destinations, disabledIds } = await window.api.getDestinations(); renderPlatformSidebar(destinations, disabledIds); } catch {}
@@ -1016,13 +1078,14 @@ function resetSetup() {
 
 // ── Logout ────────────────────────────────────────────────────────────────────
 $('logout-btn').addEventListener('click', async () => {
-  if (isStreaming && !(await askConfirm({ ...END_SHOW_TEXT, title: 'Log out and end your show?', yes: 'Yes, log out' }))) return;
+  if (engaged() && !(await askConfirm({ ...END_SHOW_TEXT, title: 'Log out and end your show?', yes: 'Yes, log out' }))) return;
   stopProgramPreview();
   stopCamera();
   hideStartupBar();
   await window.api.logout();
   resetSetup();
   isStreaming = false;
+  isReconnecting = false;
   obsConnected = false;
   $('go-live-btn').disabled    = true;
   $('go-live-btn').textContent = 'GO LIVE';

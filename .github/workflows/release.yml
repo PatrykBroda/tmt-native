@@ -99,7 +99,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-installer
-          path: electron/dist/TMT-Streaming-Setup-*.exe
+          path: electron/dist/TMTCams-Setup-*.exe
           retention-days: 30
 
   # ── macOS DMG ──────────────────────────────────────────────────────────────────
@@ -146,9 +146,12 @@ jobs:
           rm obs-mac.dmg
 
           # obs-multi-rtmp macOS build (if available)
-          PLUGIN_URL="https://github.com/sorayuki/obs-multi-rtmp/releases/download/$PLUGIN_VERSION/obs-multi-rtmp-$PLUGIN_VERSION-macos.pkg"
-          echo "Downloading obs-multi-rtmp for macOS..."
-          if curl -L -o plugin.pkg "$PLUGIN_URL" --max-time 60 --fail 2>/dev/null; then
+          # (PLUGIN_VERSION used to be undefined here, so this URL was always broken.
+          #  Ask GitHub for the newest release's macOS .pkg instead; any failure just
+          #  skips the plugin, as before.)
+          PLUGIN_URL=$(curl -sL --max-time 30 https://api.github.com/repos/sorayuki/obs-multi-rtmp/releases/latest | grep -o 'https://[^"]*macos[^"]*\.pkg' | head -n1 || true)
+          echo "Downloading obs-multi-rtmp for macOS... ${PLUGIN_URL:-no macOS asset found}"
+          if [ -n "$PLUGIN_URL" ] && curl -L -o plugin.pkg "$PLUGIN_URL" --max-time 60 --fail 2>/dev/null; then
             pkgutil --expand plugin.pkg plugin-expanded
             find plugin-expanded -name "*.dylib" -o -name "*.so" | while read f; do
               cp "$f" "electron/obs/OBS.app/Contents/obs-plugins/" 2>/dev/null || true
@@ -176,5 +179,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: macos-dmg
-          path: electron/dist/TMT-Streaming-Setup-*.dmg
+          path: electron/dist/TMTCams-Setup-*.dmg
           retention-days: 30

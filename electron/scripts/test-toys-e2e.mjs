@@ -44,7 +44,7 @@ const waitFor = async (page, pred, ms = 8000) => { for (let t = 0; t < ms; t += 
 const srv = fake.start({ wsPort: 12345, lovensePort: 20010, logFile, quiet: true });
 const E = () => srv.entries;
 
-console.log('\n━━━ TMT Native — toys E2E ━━━\n');
+console.log('\n━━━ TMTCams — toys E2E ━━━\n');
 let { app, page } = await launch();
 
 await check('app starts; login screen renders (no regression)', async () => {
@@ -62,6 +62,7 @@ await page.evaluate(() => window.api.toysSetSettings({
 await page.evaluate(() => { setTimeout(() => location.reload(), 10); });   // re-init the renderer with saved settings
 await sleep(1500);
 await page.evaluate(() => { showScreen('dashboard'); });
+if (!(await page.isVisible('#toy-expand'))) await page.click('#extras-toggle');   // toys live under the collapsed Extras section
 await page.click('#toy-expand');
 await sleep(300);
 await shot(page, '02-toys-disconnected');
@@ -71,7 +72,7 @@ await check('default Intiface URL is ws://127.0.0.1:12345 and Connect works via 
   await page.click('#toy-connect');
   const s = await waitFor(page, s => s.state === 'connected' && s.devices.length === 1);
   assert.strictEqual(s.devices[0].name, 'Lovense Lush 3');
-  assert.ok(E().some(e => e.cmd === 'RequestServerInfo' && e.client === 'TMT Native'));
+  assert.ok(E().some(e => e.cmd === 'RequestServerInfo' && e.client === 'TMTCams'));
   assert.ok(E().some(e => e.cmd === 'StartScanning'));
   assert.match(await page.textContent('#toy-status'), /Connected · 1 toy/);
   await shot(page, '03-toys-connected');

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
+import { validateDestination } from './desktopValidation.js';
 
 // Ephemeral in-memory store for live status — no persistence needed
 const liveStatusMap = new Map();
@@ -24,14 +25,15 @@ export default function desktopApiRouter(pool) {
 
   // POST /api/desktop/auth/login
   router.post('/auth/login', async (req, res) => {
-    const { username, password } = req.body;
-    if (!username || !password) {
+    const { username, password } = req.body || {};
+    if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password
+        || username.length > 200 || password.length > 1000) {
       return res.status(400).json({ error: 'Username and password required' });
     }
     try {
       const { rows } = await pool.query(
         'SELECT id, username, password, role FROM users WHERE username = $1',
-        [username]
+        [username.trim()]
       );
       const user = rows[0];
       if (!user) return res.status(401).json({ error: 'Invalid credentials' });
@@ -76,10 +78,10 @@ export default function desktopApiRouter(pool) {
 
   // POST /api/desktop/status
   router.post('/status', requireDesktopAuth, (req, res) => {
-    const { live, platforms, bitrate, droppedFrames } = req.body;
+    const { live, platforms, bitrate, droppedFrames } = req.body || {};
     liveStatusMap.set(req.desktopUser.userId, {
       live: Boolean(live),
-      platforms: Array.isArray(platforms) ? platforms : [],
+      platforms: Array.isArray(platforms) ? platforms.filter(p => typeof p === 'string').slice(0, 20).map(p => p.slice(0, 60)) : [],
       bitrate: Number(bitrate) || 0,
       droppedFrames: Number(droppedFrames) || 0,
       updatedAt: new Date().toISOString(),
@@ -106,16 +108,15 @@ export default function desktopApiRouter(pool) {
 
   // POST /api/desktop/destinations
   router.post('/destinations', requireDesktopAuth, async (req, res) => {
-    const { name, rtmpUrl, streamKey } = req.body;
-    if (!name || !rtmpUrl || !streamKey) {
-      return res.status(400).json({ error: 'name, rtmpUrl, and streamKey are required' });
-    }
+    const { error, value } = validateDestination(req.body);
+    if (error) return res.status(400).json({ error });
+    const { name, rtmpUrl, streamKey } = value;
     try {
       const { rows } = await pool.query(
         `INSERT INTO stream_destinations (user_id, name, rtmp_url, stream_key)
          VALUES ($1, $2, $3, $4)
          RETURNING id, name, rtmp_url AS "rtmpUrl", stream_key AS "streamKey"`,
-        [req.desktopUser.userId, name.trim(), rtmpUrl.trim(), streamKey.trim()]
+        [req.desktopUser.userId, name, rtmpUrl, streamKey]
       );
       res.json({ ok: true, destination: rows[0] });
     } catch (err) {
@@ -126,7 +127,7 @@ export default function desktopApiRouter(pool) {
 
   // DELETE /api/desktop/destinations/:id
   router.delete('/destinations/:id', requireDesktopAuth, async (req, res) => {
-    const id = parseInt(req.params.id, 10);
+    const id = /^\d{1,15}$/.test(req.params.id) ? parseInt(req.params.id, 10) : NaN;
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid id' });
     try {
       const { rowCount } = await pool.query(
@@ -142,9 +143,10 @@ export default function desktopApiRouter(pool) {
   });
 
   // GET /api/desktop/app-version  (no auth — checked before app login)
-  router.get('/app-version', (_req, res) => {
-    res.json({ version: process.env.APP_VERSION || '1.0.0' });
-  });
+  // The desktop app asks for /version?platform=windows|macos; keep both paths.
+  const sendVersion = (_req, res) => res.json({ version: process.env.APP_VERSION || '1.0.0' });
+  router.get('/app-version', sendVersion);
+  router.get('/version', sendVersion);
 
   return router;
 }

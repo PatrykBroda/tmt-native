@@ -1,11 +1,12 @@
 {
   "name": "tmt-native",
-  "version": "1.4.3",
-  "description": "TMT branded streaming desktop app",
+  "version": "1.5.0",
+  "description": "TMTCams - streaming desktop app",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "dev": "electron .",
+    "test": "node scripts/run-unit-tests.js",
     "build": "electron-builder --win --publish never",
     "deploy": "node scripts/deploy.js",
     "release": "node scripts/build-release.js"
@@ -21,8 +22,8 @@
   },
   "build": {
     "appId": "com.agencytmt.native",
-    "productName": "TMT Native",
-    "artifactName": "TMT-Streaming-Setup-${version}.${ext}",
+    "productName": "TMTCams",
+    "artifactName": "TMTCams-Setup-${version}.${ext}",
     "win": {
       "target": ["nsis"],
       "icon": "assets/icon.ico",
@@ -34,17 +35,17 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "TMT Native"
+      "shortcutName": "TMTCams"
     },
     "mac": {
       "target": ["dmg"],
       "icon": "assets/icon.png",
-      "artifactName": "TMT-Streaming-Setup-${version}.${ext}"
+      "artifactName": "TMTCams-Setup-${version}.${ext}"
     },
     "linux": {
       "target": ["AppImage"],
       "icon": "assets/icon.png",
-      "artifactName": "TMT-Streaming-Setup-${version}.${ext}"
+      "artifactName": "TMTCams-Setup-${version}.${ext}"
     },
     "files": [
       "main.js",
@@ -62,6 +63,7 @@
       "friendly-errors.js",
       "cookie-sync.js",
       "logger.js",
+      "support-report.js",
       "secrets.js",
       "secrets.example.js",
       "renderer/**/*",

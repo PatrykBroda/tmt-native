@@ -55,7 +55,17 @@ const DEFAULT_PRESET = {
   nvencMultipass: 'qres',
 };
 
+// The GPU does not change while the app runs — ask Windows once, not on every
+// OBS (re)start (this is a blocking PowerShell call of up to 4 s).
+let cachedEncoder = null;
 function detectStreamEncoder() {
+  if (cachedEncoder) return cachedEncoder;
+  cachedEncoder = detectStreamEncoderUncached();
+  return cachedEncoder;
+}
+
+function detectStreamEncoderUncached() {
+  if (process.platform !== 'win32') return 'obs_x264';
   try {
     const out = execSync(
       'powershell -NoProfile -Command "Get-WmiObject Win32_VideoController | Select-Object -ExpandProperty Name"',
@@ -138,6 +148,13 @@ ServerPassword=${wsPassword}
 Alerts=false
 `;
   fs.mkdirSync(configDir, { recursive: true });
+  // OBS 31+ copies global.ini into user.ini on first start and from then on reads
+  // user.ini. On the NEXT start it sees our freshly written global.ini (no
+  // Pre31Migrated flag) next to the old user.ini and stops on a modal
+  // "Unable to migrate global configuration" error box - hidden by the window
+  // hider, so the app just sat on "Studio starting". Every setting in user.ini
+  // is ours, so drop it and let OBS migrate cleanly on each launch.
+  try { fs.rmSync(path.join(configDir, 'user.ini'), { force: true }); } catch {}
   fs.writeFileSync(path.join(configDir, 'global.ini'), ini);
 }
 
@@ -409,7 +426,7 @@ function initObsConfig({ destinations, wsPort, wsPassword }) {
     'basic',
     'basic/scenes',
     'basic/profiles',
-    `basic/profiles/${primaryPlatform || 'TMT'}`,
+    'basic/profiles/TMT',
   ]) {
     try { fs.mkdirSync(path.join(configDir, sub), { recursive: true }); } catch {}
   }
@@ -475,8 +492,15 @@ function startObsWindowHider() {
   const vbsContent =
 `Dim oShell : Set oShell = CreateObject("WScript.Shell")
 Dim titles : titles = Array(${titlesVbs})
+Dim oWmi : Set oWmi = GetObject("winmgmts:")
+Dim ticks : ticks = 0
 Do While True
   WScript.Sleep 200
+  ticks = ticks + 1
+  ' Stop when the app is gone (crash / force-close) instead of looping forever.
+  If ticks Mod 25 = 0 Then
+    If oWmi.ExecQuery("Select ProcessId From Win32_Process Where ProcessId = ${process.pid}").Count = 0 Then WScript.Quit
+  End If
   Dim i
   For i = 0 To UBound(titles)
     If oShell.AppActivate(titles(i)) Then
@@ -540,8 +564,12 @@ if(Test-Path $dll){
   Add-Type -Path $dll -EA SilentlyContinue
 }
 $knownTitles=@(${titles})
+$tick=0
 while($true){
   Start-Sleep -Milliseconds 150
+  # Stop when the app is gone (crash / force-close) instead of looping forever.
+  $tick++
+  if($tick % 30 -eq 0 -and -not (Get-Process -Id ${process.pid} -EA SilentlyContinue)){exit}
   foreach($t in $knownTitles){
     $h=[OBSHider]::FindWindowW($null,$t)
     if($h -ne [IntPtr]::Zero){[OBSHider]::PostMessage($h,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)}
@@ -629,9 +657,15 @@ function createRespawnLimiter(max = 5, windowMs = 10 * 60 * 1000) {
 // Force-kill any stray OBS process (holds the WS port / config lock), per-OS.
 function killStaleObs() {
   try {
-    const { execSync } = require('child_process');
+    const { execSync, execFileSync } = require('child_process');
     if (process.platform === 'win32') {
-      execSync('taskkill /F /IM obs64.exe /T', { stdio: 'ignore', timeout: 4000 });
+      // Only OUR bundled OBS. The old `taskkill /IM obs64.exe` also killed a
+      // model's own OBS Studio (and anything it was recording) every time the
+      // app started, logged out or closed.
+      const bin = getObsBin(getObsDir()).replace(/'/g, "''");
+      execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+        "Get-Process obs64 -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '" + bin + "' } | Stop-Process -Force -ErrorAction SilentlyContinue"],
+        { stdio: 'ignore', timeout: 8000, windowsHide: true });
     } else {
       // macOS / Linux
       execSync("pkill -x obs 2>/dev/null; pkill -f 'OBS.app/Contents/MacOS/obs' 2>/dev/null; true",

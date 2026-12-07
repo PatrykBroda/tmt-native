@@ -2,18 +2,20 @@
 const { execSync } = require('child_process');
 const fs   = require('fs');
 const path = require('path');
-const { syncUnpackedToDesktop } = require('./_sync-desktop');
+const { syncUnpackedToDesktop, killAppProcesses } = require('./_sync-desktop');
 
 const ROOT       = path.join(__dirname, '..');
 const UNPACKED   = path.join(ROOT, 'dist', 'win-unpacked');
 
-console.log('\n━━━  TMT Native — build & deploy  ━━━\n');
+console.log('\n━━━  TMTCams — build & deploy (dev box: refreshes Desktop/TMTCams/)  ━━━\n');
 
 // ── 1. Install deps if missing ────────────────────────────────────────────────
 if (!fs.existsSync(path.join(ROOT, 'node_modules'))) {
   console.log('Installing dependencies…');
   execSync('npm install', { cwd: ROOT, stdio: 'inherit' });
 }
+
+killAppProcesses([UNPACKED]);   // only a copy running out of dist/ — nothing else
 
 // ── 2. Build (dir target — fastest, produces win-unpacked/) ──────────────────
 console.log('Building…\n');
@@ -38,9 +40,9 @@ if (!fs.existsSync(UNPACKED)) {
   process.exit(1);
 }
 
-// ── 3. Sync win-unpacked → Desktop/TMT Native/ (kill, mirror, shortcut, fw) ───
+// ── 3. Sync win-unpacked → Desktop/TMTCams/ (kill, mirror, shortcut, fw) ───
 syncUnpackedToDesktop(UNPACKED);
 
 console.log(`\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`);
-console.log(`✓  Deployed to Desktop/TMT Native/`);
+console.log(`✓  Deployed to Desktop/TMTCams/`);
 console.log(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`);
